@@ -26,7 +26,7 @@ void Reset_Handler(void)
     REG32(0xE000ED88) |= 0xFU << 20;       /* CP10, CP11: FPU */
     __asm volatile ("dsb\nisb" ::: "memory");
 
-    /* H743ZI on MB1364 uses its internal LDO; wait for supply validation
+    /* Both supported H743 boards use the internal LDO; wait for supply validation
        before writing application state in AXI SRAM. */
     REG32(0x5802480C) = (REG32(0x5802480C) & ~7U) | (1U << 1); /* LDO */
     while (!(REG32(0x58024804) & (1U << 13))) {} /* ACTVOSRDY */

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Process one mono 16 kHz signed PCM WAV on an STM32 via ST-LINK VCP."""
+"""Обработка WAV (моно, 16 кГц, PCM16) на STM32 через USB–UART 3,3 В."""
 import argparse
 from pathlib import Path
 import secrets
@@ -71,7 +71,7 @@ def process(port_name, pcm):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", required=True, help="e.g. /dev/ttyACM0 or COM5")
+    parser.add_argument("--port", required=True, help="порт USB–UART из списка python -m serial.tools.list_ports -v")
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()

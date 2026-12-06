@@ -3,6 +3,7 @@ CROSS_COMPILE ?= arm-none-eabi-
 ARM_CC := $(CROSS_COMPILE)gcc
 OPENOCD ?= openocd
 OPENOCD_ARGS ?= -f board/st_nucleo_h743zi.cfg
+DFU_UTIL ?= dfu-util
 BUILD := build
 CORE := model/gtcrn.c model/weights.c dsp/audio.c
 HOST_OBJ := $(patsubst %.c,$(BUILD)/host/%.o,$(CORE) host/main.c)
@@ -12,7 +13,7 @@ CPU := -mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard
 ELF := $(BUILD)/gtcrn-h743.elf
 BIN := $(BUILD)/gtcrn-h743.bin
 
-.PHONY: all host firmware size flash clean
+.PHONY: all host firmware size flash flash-swd flash-dfu clean
 all: firmware
 host: $(BUILD)/denoise-host
 firmware: $(BIN) size
@@ -38,8 +39,12 @@ $(BIN): $(ELF)
 size: $(ELF)
 	$(CROSS_COMPILE)size $<
 
-flash: $(ELF)
+flash-swd: OPENOCD_ARGS = -f interface/stlink-dap.cfg -c "transport select dapdirect_swd" -f target/stm32h7x_dual_bank.cfg -c "reset_config none"
+flash flash-swd: $(ELF)
 	$(OPENOCD) $(OPENOCD_ARGS) -c "program $(ELF) verify reset exit"
+
+flash-dfu: $(BIN)
+	$(DFU_UTIL) -d 0483:df11 -a 0 -s 0x08000000 -D $(BIN)
 
 clean:
 	$(RM) -r $(BUILD)

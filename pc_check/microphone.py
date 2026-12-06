@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Запись одной секунды с цифрового микрофона платы и обработка GTCRN."""
+"""Запись одной секунды с ICS-52000 на STM32 через USB–UART 3,3 В и обработка GTCRN."""
 import argparse
 import math
 from pathlib import Path
@@ -37,7 +37,7 @@ def report_levels(pcm):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", required=True, help="порт ST-LINK, например /dev/ttyACM0 или COM5")
+    parser.add_argument("--port", required=True, help="порт USB–UART из списка python -m serial.tools.list_ports -v")
     parser.add_argument("raw", type=Path, help="выходной WAV с исходной записью")
     parser.add_argument("--enhanced", type=Path, help="дополнительно обработать запись на плате и сохранить WAV")
     args = parser.parse_args()
