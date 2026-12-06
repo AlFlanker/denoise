@@ -5,8 +5,8 @@
 #ifndef GTCRN_WEIGHTS_H
 #define GTCRN_WEIGHTS_H
 
-extern const float W_erb_erb_fc_weight[12288];  /* 64 x 192 */
-extern const float W_erb_ierb_fc_weight[12288];  /* 192 x 64 */
+extern const unsigned char W_erb_band[192];  /* 192 lower band indices */
+extern const float W_erb_gain[384];  /* 192 x 2 band gains */
 extern const float W_encoder_en_convs_0_conv_weight[720];  /* 16 x 9 x 1 x 5 */
 extern const float W_encoder_en_convs_0_conv_bias[16];  /* 16 */
 extern const float W_encoder_en_convs_0_bn_weight[16];  /* 16 */

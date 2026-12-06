@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "crc32.h"
 #include "ics52000.h"
 #include "usart3.h"
 
@@ -42,23 +43,13 @@ static void wait_for_header(void)
     }
 }
 
-static uint32_t crc_update(uint32_t crc, const uint8_t *data, size_t length)
-{
-    for (size_t i = 0; i < length; ++i) {
-        crc ^= data[i];
-        for (unsigned bit = 0; bit < 8; ++bit)
-            crc = (crc >> 1) ^ ((crc & 1U) ? 0xEDB88320U : 0U);
-    }
-    return crc;
-}
-
 static void reply(uint8_t op, uint8_t seq, const void *payload, uint16_t length)
 {
     const uint8_t header[] = {op, seq, (uint8_t)length, (uint8_t)(length >> 8)};
     const uint8_t *bytes = payload;
     const char magic[] = "GTR1";
-    uint32_t crc = crc_update(UINT32_MAX, header, sizeof(header));
-    crc = ~crc_update(crc, bytes, length);
+    uint32_t crc = crc32_update(UINT32_MAX, header, sizeof(header));
+    crc = ~crc32_update(crc, bytes, length);
     for (size_t i = 0; i < sizeof(magic) - 1; ++i)
         serial_send(magic[i]);
     for (size_t i = 0; i < sizeof(header); ++i)
@@ -90,7 +81,7 @@ static void handle_packet(void)
     uint8_t trailer[4];
     if (!receive_bytes(payload, length) || !receive_bytes(trailer, sizeof(trailer)))
         return;
-    uint32_t crc = ~crc_update(crc_update(UINT32_MAX, header, sizeof(header)), payload, length);
+    uint32_t crc = ~crc32_update(crc32_update(UINT32_MAX, header, sizeof(header)), payload, length);
     for (unsigned i = 0; i < sizeof(trailer); ++i) {
         if (trailer[i] != (uint8_t)(crc >> (8 * i))) {
             reply_error(seq, BAD_CRC);

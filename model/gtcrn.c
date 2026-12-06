@@ -70,7 +70,32 @@ static struct {
     float work[PLANE], point[PLANE], depth[PLANE], rnn[PLANE];
 } scratch;
 
-void gtcrn_reset(void) { memset(&state, 0, sizeof(state)); }
+/* Center a third-order Taylor expansion at the nearest 1/32 grid point.
+ * |d| <= 1/64. The coefficient of d^4 is bounded by one on this interval
+ * for tanh, giving truncation error below 6e-8 apart from FP32 rounding.
+ * The table belongs to the model, independently of recurrent state. */
+enum { TANH_GRID = 32, TANH_LIMIT = 10 };
+static float tanh_table[TANH_GRID * TANH_LIMIT + 1];
+
+void gtcrn_reset(void)
+{
+    if (tanh_table[TANH_GRID] == 0.0f) {
+        for (unsigned i = 0; i <= TANH_GRID * TANH_LIMIT; ++i)
+            tanh_table[i] = tanhf((float)i / TANH_GRID);
+    }
+    memset(&state, 0, sizeof(state));
+}
+
+static inline float activation_tanh(float x)
+{
+    float a = fabsf(x);
+    if (!(a < TANH_LIMIT)) return isnan(x) ? x : copysignf(1.0f, x);
+    unsigned i = (unsigned)(a * TANH_GRID + 0.5f);
+    float d = a - (float)i / TANH_GRID;
+    float t = tanh_table[i], square = t * t;
+    float correction = 1.0f - t * d + (square - 1.0f / 3.0f) * d * d;
+    return copysignf(t + (1.0f - square) * d * correction, x);
+}
 
 static float dot(const float *x, const float *w, int n)
 {
@@ -79,9 +104,9 @@ static float dot(const float *x, const float *w, int n)
     return y;
 }
 
-static float sigmoid(float x)
+static inline float sigmoid(float x)
 {
-    return 1.0f / (1.0f + expf(-x));
+    return 0.5f + 0.5f * activation_tanh(0.5f * x);
 }
 
 static void linear(const Linear *l, const float *x, int inputs, float *y, int outputs)
@@ -104,7 +129,7 @@ static void gru_step(const Gru *g, const float *x, int inputs, float *hidden, in
         }
         float reset = sigmoid(a[0] + b[0]);
         float update = sigmoid(a[1] + b[1]);
-        float candidate = tanhf(a[2] + reset * b[2]);
+        float candidate = activation_tanh(a[2] + reset * b[2]);
         next[j] = candidate + update * (hidden[j] - candidate);
     }
     memcpy(hidden, next, (size_t)size * sizeof(float));
@@ -118,7 +143,7 @@ static void normalize(const BatchNorm *bn, float *x, int channels, int bins,
         float scale = bn->gain[c] / sqrtf(bn->variance[c] + 1e-5f);
         for (int f = 0; f < bins; ++f) {
             float v = (x[f] - bn->mean[c]) * scale + bn->offset[c];
-            if (activation == TANH) v = tanhf(v);
+            if (activation == TANH) v = activation_tanh(v);
             if (activation == PRELU && v < 0) v *= *slope;
             x[f] = v;
         }
@@ -174,12 +199,26 @@ static void strided(const ConvBlock *b, const float *x, int nx, int cx,
 
 static void pointwise(const Linear *l, const float *x, int cx, float *y, int cy, int transpose)
 {
-    for (int oc = 0; oc < cy; ++oc) {
-        float *out = y + oc * WIDTH;
-        for (int f = 0; f < WIDTH; ++f) out[f] = l->bias[oc];
-        for (int ic = 0; ic < cx; ++ic) {
-            float w = l->weight[transpose ? ic * cy + oc : oc * cx + ic];
-            for (int f = 0; f < WIDTH; ++f) out[f] += w * x[ic * WIDTH + f];
+    /* Accumulate four output channels in registers. Each input sample feeds
+     * all four MACs; no partial sums are stored between input channels. */
+    for (int oc = 0; oc < cy; oc += 4) {
+        for (int f = 0; f < WIDTH; ++f) {
+            float a = l->bias[oc], b = l->bias[oc + 1];
+            float c = l->bias[oc + 2], d = l->bias[oc + 3];
+            const float *base = l->weight + (transpose ? oc : oc * cx);
+            int output_stride = transpose ? 1 : cx;
+            for (int ic = 0; ic < cx; ++ic) {
+                const float *w = base + ic * (transpose ? cy : 1);
+                float v = x[ic * WIDTH + f];
+                a += v * w[0];
+                b += v * w[output_stride];
+                c += v * w[2 * output_stride];
+                d += v * w[3 * output_stride];
+            }
+            y[oc * WIDTH + f] = a;
+            y[(oc + 1) * WIDTH + f] = b;
+            y[(oc + 2) * WIDTH + f] = c;
+            y[(oc + 3) * WIDTH + f] = d;
         }
     }
 }
@@ -293,8 +332,14 @@ void gtcrn_frame(const float real[BINS], const float imag[BINS],
     for (int c = 0; c < 3; ++c) {
         float *mapped = scratch.mapped + c * BANDS;
         memcpy(mapped, features[c], LOW * sizeof(float));
-        for (int band = 0; band < 64; ++band)
-            mapped[LOW + band] = dot(features[c] + LOW, W_erb_erb_fc_weight + band * HIGH, HIGH);
+        float *high = mapped + LOW;
+        memset(high, 0, (BANDS - LOW) * sizeof(float));
+        for (int k = 0; k < HIGH; ++k) {
+            int band = W_erb_band[k];
+            float sample = features[c][LOW + k];
+            high[band] += sample * W_erb_gain[2 * k];
+            high[band + 1] += sample * W_erb_gain[2 * k + 1];
+        }
     }
 
     unfold(scratch.mapped, 3, BANDS, scratch.unfolded);
@@ -324,9 +369,11 @@ void gtcrn_frame(const float real[BINS], const float imag[BINS],
             mr = scratch.mapped[f];
             mi = scratch.mapped[BANDS + f];
         } else {
-            const float *w = W_erb_ierb_fc_weight + (f - LOW) * 64;
-            mr = dot(scratch.mapped + LOW, w, 64);
-            mi = dot(scratch.mapped + BANDS + LOW, w, 64);
+            int k = f - LOW;
+            const float *band = scratch.mapped + LOW + W_erb_band[k];
+            const float *gain = W_erb_gain + 2 * k;
+            mr = band[0] * gain[0] + band[1] * gain[1];
+            mi = band[BANDS] * gain[0] + band[BANDS + 1] * gain[1];
         }
         float r = real[f], i = imag[f];
         out_real[f] = r * mr - i * mi;

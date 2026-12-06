@@ -5,12 +5,10 @@ from pathlib import Path
 import struct
 import zlib
 
-from elftools.elf.elffile import ELFFile
-from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_THUMB
-from unicorn.arm_const import UC_ARM_REG_FPEXC, UC_ARM_REG_SP, UC_CPU_ARM_MAX
+from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+from arm_boot import FLASH, boot
 
 
-FLASH = 0x08000000
 RCC_CR = 0x58024400
 RCC_APB2RSTR, RCC_APB2ENR = 0x58024498, 0x580244F0
 SAI1_CLOCK = 1 << 22
@@ -38,21 +36,11 @@ def microphone_word(frame, sequence):
     return ((sample & 0xFFFF) << 16) | ((137 * frame + 0xA55A) & 0xFFFF)
 
 
-def run(elf_path):
-    cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
-    # MAX implements Thumb and double-precision VFP used by Cortex-M7 newlib.
-    cpu.ctl_set_cpu_model(UC_CPU_ARM_MAX)
-    cpu.reg_write(UC_ARM_REG_FPEXC, 1 << 30)
-    for address, length in (
-        (FLASH, 0x200000), (0x20000000, 0x20000), (0x24000000, 0x80000),
-        (0xE000E000, 0x1000), (0x58020000, 0x5000), (0x5C001000, 0x1000),
-        (0x51008000, 0x1000), (0x40004000, 0x1000), (0x40015000, 0x1000),
-    ):
-        cpu.mem_map(address, length)
-    with elf_path.open("rb") as file:
-        for segment in ELFFile(file).iter_segments():
-            if segment["p_type"] == "PT_LOAD" and segment["p_filesz"]:
-                cpu.mem_write(segment["p_paddr"], segment.data())
+def run(elf_path, startup_only=False):
+    cpu, symbols = boot(elf_path)
+    if startup_only:
+        print("OK: reached main after LDO ready; no early RAM writes; initialized .data and .bss")
+        return
 
     def get(address):
         return int.from_bytes(cpu.mem_read(address, 4), "little")
@@ -63,13 +51,7 @@ def run(elf_path):
     def on_read(address, callback):
         cpu.hook_add(UC_HOOK_MEM_READ, callback, begin=address, end=address)
 
-    put(RCC_CR, 5)  # HSI enabled and ready
-    put(0x58024428, 0x02020200)  # PLLCKSELR reset
-    put(0x58024804, 1 << 13)  # ACTVOSRDY
-    put(0x5C001000, 0x2000 << 16)
     put(0x4000481C, (1 << 22) | (1 << 21) | (1 << 7) | (1 << 5))
-    cpu.mem_write(0x24000000, b"\xCC" * 0x80000)
-
     rx = deque()
     expected, actual = bytearray(), bytearray()
 
@@ -167,9 +149,7 @@ def run(elf_path):
     on_read(SAI_DR, read_slot)
     cpu.hook_add(UC_HOOK_MEM_WRITE, transmit, begin=USART_TDR, end=USART_TDR)
 
-    stack, entry = struct.unpack("<II", cpu.mem_read(FLASH, 8))
-    cpu.reg_write(UC_ARM_REG_SP, stack)
-    cpu.emu_start(entry, FLASH + 0x200000, timeout=30_000_000)
+    cpu.emu_start(symbols["main"] | 1, FLASH + 0x200000, timeout=30_000_000)
     assert not rx, f"firmware stalled before completing requests (active seq={sequence})"
     if actual != expected:
         mismatch = next((i for i, (a, b) in enumerate(zip(actual, expected)) if a != b),
@@ -181,4 +161,6 @@ def run(elf_path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", type=Path, nargs="?", default=Path("build/gtcrn-h743.elf"))
-    run(parser.parse_args().elf)
+    parser.add_argument("--startup-only", action="store_true", help="stop at main in either firmware image")
+    args = parser.parse_args()
+    run(args.elf, args.startup_only)

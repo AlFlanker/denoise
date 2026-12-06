@@ -20,6 +20,36 @@ def float_literal(value):
     return literal + "f"
 
 
+def append_array(header, source, name, values, shape, c_type="float"):
+    declaration = f"const {c_type} {name}[{len(values)}]"
+    header.append(f"extern {declaration};  /* {shape} */")
+    source.append(declaration + " = {")
+    literal = float_literal if c_type == "float" else str
+    for i in range(0, len(values), 8):
+        row = ", ".join(map(literal, values[i:i + 8]))
+        source.append("    " + row + ",")
+    source.extend(["};", ""])
+
+
+def export_erb(state, header, source):
+    # Each high-frequency bin contributes to at most two adjacent bands.
+    # Both transforms use the same pairs in opposite directions.
+    forward = state["erb.erb_fc.weight"]
+    inverse = state["erb.ierb_fc.weight"]
+    if forward.shape != (64, 192) or not torch.equal(forward.T, inverse):
+        raise ValueError("Unexpected ERB filter bank")
+    bands, gains = [], []
+    for row in inverse:
+        columns = row.nonzero().flatten().tolist()
+        if not columns or columns[-1] - columns[0] > 1:
+            raise ValueError("ERB weights must occupy adjacent bands")
+        first = min(columns[0], 62)
+        bands.append(first)
+        gains.extend(row[first:first + 2].tolist())
+    append_array(header, source, "W_erb_band", bands, "192 lower band indices", "unsigned char")
+    append_array(header, source, "W_erb_gain", gains, "192 x 2 band gains")
+
+
 def export(checkpoint, output):
     data = checkpoint.read_bytes()
     if hashlib.sha256(data).hexdigest() != CHECKPOINT_SHA256:
@@ -32,22 +62,17 @@ def export(checkpoint, output):
     )
     header = [notice, "#ifndef GTCRN_WEIGHTS_H", "#define GTCRN_WEIGHTS_H", ""]
     source = [notice, '#include "weights.h"', ""]
+    export_erb(state, header, source)
     for key, tensor in state.items():
+        if key in ("erb.erb_fc.weight", "erb.ierb_fc.weight"):
+            continue
         if key.endswith(".num_batches_tracked"):
             continue
         if tensor.dtype != torch.float32:
             raise ValueError(f"Unexpected tensor dtype for {key}: {tensor.dtype}")
         name = "W_" + key.replace(".", "_")
-        # reshape(-1) also handles the non-contiguous inverse ERB filter bank.
-        values = tensor.reshape(-1).tolist()
-        declaration = f"const float {name}[{len(values)}]"
         shape = " x ".join(map(str, tensor.shape))
-        header.append(f"extern {declaration};  /* {shape} */")
-        source.append(declaration + " = {")
-        for i in range(0, len(values), 8):
-            row = ", ".join(map(float_literal, values[i:i + 8]))
-            source.append("    " + row + ",")
-        source.extend(["};", ""])
+        append_array(header, source, name, tensor.reshape(-1).tolist(), shape)
     header.extend(["", "#endif", ""])
     output.mkdir(parents=True, exist_ok=True)
     for filename, lines in [("weights.h", header), ("weights.c", source)]:
