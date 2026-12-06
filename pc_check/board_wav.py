@@ -15,7 +15,13 @@ HEADER = struct.Struct("<BBH")
 CRC = struct.Struct("<I")
 RESET = 1
 BLOCK = 2
-ERRORS = {1: "bad request CRC", 2: "invalid command or length", 3: "reset/sequence mismatch"}
+CAPTURE = 3
+ERRORS = {
+    1: "bad request CRC",
+    2: "invalid command or length",
+    3: "reset/sequence mismatch",
+    4: "microphone clock or capture failure",
+}
 
 
 def read_exact(port, size):
@@ -25,7 +31,9 @@ def read_exact(port, size):
     return data
 
 
-def request(port, op, seq, payload=b""):
+def request(port, op, seq, payload=b"", *, expected_length=None):
+    if expected_length is None:
+        expected_length = len(payload)
     body = HEADER.pack(op, seq, len(payload)) + payload
     packet = b"GTC1" + body + CRC.pack(zlib.crc32(body))
     if port.write(packet) != len(packet):
@@ -34,7 +42,7 @@ def request(port, op, seq, payload=b""):
         raise IOError("Invalid response magic")
     header = read_exact(port, HEADER.size)
     resp_op, resp_seq, length = HEADER.unpack(header)
-    if not ((resp_op == op and length == len(payload)) or (resp_op == 0x7F and length == 1)):
+    if not ((resp_op == op and length == expected_length) or (resp_op == 0x7F and length == 1)):
         raise IOError(f"Unexpected response op={resp_op}, length={length}")
     data = read_exact(port, length)
     (checksum,) = CRC.unpack(read_exact(port, CRC.size))

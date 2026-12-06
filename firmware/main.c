@@ -1,15 +1,19 @@
 #include "audio.h"
+#include "ics52000.h"
 #include "usart3.h"
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-enum { RESET = 1, BLOCK = 2, ERROR = 0x7F };
-enum { BAD_CRC = 1, BAD_REQUEST = 2, BAD_SEQUENCE = 3 };
+enum { RESET = 1, BLOCK = 2, CAPTURE = 3, ERROR = 0x7F };
+enum { BAD_CRC = 1, BAD_REQUEST = 2, BAD_SEQUENCE = 3, CAPTURE_FAILED = 4 };
 enum { PCM_BYTES = AUDIO_HOP * sizeof(int16_t) };
 
 static int16_t input[AUDIO_HOP], output[AUDIO_HOP];
+/* Capture the complete recording before sending it over the slower UART. */
+static int16_t recording[AUDIO_SAMPLE_RATE];
+_Static_assert(sizeof(recording) <= UINT16_MAX, "CAPTURE must fit one response");
 static uint8_t next_sequence;
 static bool synchronized, have_output;
 static uint32_t last_block_crc;
@@ -94,7 +98,12 @@ static void handle_packet(void)
         }
     }
 
-    if (op == RESET && length == 0) {
+    if (op == CAPTURE && length == 0) {
+        if (ics52000_capture(recording, AUDIO_SAMPLE_RATE))
+            reply(CAPTURE, seq, recording, sizeof recording);
+        else
+            reply_error(seq, CAPTURE_FAILED);
+    } else if (op == RESET && length == 0) {
         audio_reset();
         synchronized = true;
         have_output = false;

@@ -6,7 +6,7 @@ OPENOCD_ARGS ?= -f board/st_nucleo_h743zi.cfg
 BUILD := build
 CORE := model/gtcrn.c model/weights.c dsp/audio.c
 HOST_OBJ := $(patsubst %.c,$(BUILD)/host/%.o,$(CORE) host/main.c)
-ARM_OBJ := $(patsubst %.c,$(BUILD)/arm/%.o,$(CORE) firmware/main.c firmware/usart3.c firmware/startup.c)
+ARM_OBJ := $(patsubst %.c,$(BUILD)/arm/%.o,$(CORE) firmware/main.c firmware/usart3.c firmware/ics52000.c firmware/startup.c)
 COMMON := -std=c11 -Wall -Wextra -O2 -MMD -MP -Imodel -Idsp
 CPU := -mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard
 ELF := $(BUILD)/gtcrn-h743.elf
